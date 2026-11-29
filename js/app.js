@@ -1444,6 +1444,8 @@ function setupFormHandlers() {
 
         var finalizeSuccess = function (requestId) {
             hideLoading();
+            // Simpan snapshot form agar bisa dipulihkan bila Gatekeeper menolak berkas
+            window._lastSubmittedFormData = Object.assign({}, formData);
             showSuccessModal(requestId || 'Berhasil');
             resetForm();
 
@@ -1954,6 +1956,17 @@ function showSuccessModalWithNote(requestId, extraHtml) {
     var modalEl = document.getElementById('success-modal');
     if (!modalEl) return;
 
+    // Reset warna header modal ke hijau (default berhasil)
+    var modalHeader = modalEl.querySelector('.modal-header');
+    var modalTitle = modalEl.querySelector('.modal-title');
+    if (modalHeader) {
+        modalHeader.classList.remove('bg-danger');
+        modalHeader.classList.add('bg-success');
+    }
+    if (modalTitle) {
+        modalTitle.innerHTML = '✅ Berhasil!';
+    }
+
     var message = document.getElementById('success-message');
     if (message) {
         message.innerHTML = 'Permohonan berhasil dikirim! Request ID: <strong>' + requestId + '</strong>. Email konfirmasi akan dikirim ke email Anda.';
@@ -2063,17 +2076,39 @@ function displayGeminiAudit(data) {
         return;
     }
 
-    var isValid = !!data.is_valid;
-    var icon = isValid ? '✅' : '⚠️';
-    var badgeClass = isValid ? 'text-success' : 'text-danger';
+    var isGatekeeperRejected = !!data.rejected_by_gatekeeper;
+    var isValid = !!data.is_valid && !isGatekeeperRejected;
+    var icon = isGatekeeperRejected ? '⛔' : (isValid ? '✅' : '⚠️');
+    var badgeClass = isGatekeeperRejected ? 'text-danger fw-bold' : (isValid ? 'text-success' : 'text-danger');
     var summaryText = data.summary || (isValid ? 'Dokumen sesuai kriteria.' : 'Terdapat ketidaksesuaian pada dokumen.');
 
-    var html = '<div class="fw-bold ' + badgeClass + ' mb-2">' + icon + ' Hasil Audit AI</div>' +
+    // Jika ditolak oleh Gatekeeper: ubah tampilan modal menjadi penolakan
+    var modalEl = document.getElementById('success-modal');
+    if (isGatekeeperRejected && modalEl) {
+        var modalHeader = modalEl.querySelector('.modal-header');
+        var modalTitle = modalEl.querySelector('.modal-title');
+        var successMsg = document.getElementById('success-message');
+        if (modalHeader) {
+            modalHeader.classList.remove('bg-success');
+            modalHeader.classList.add('bg-danger');
+        }
+        if (modalTitle) {
+            modalTitle.innerHTML = '⛔ Permohonan Ditolak Otomatis';
+        }
+        if (successMsg) {
+            successMsg.innerHTML = '<div class="alert alert-danger p-2 mb-2 text-start small">' +
+                '<strong>Permohonan Anda ditolak oleh sistem dan berkas TIDAK disimpan ke Google Drive.</strong><br>' +
+                'Dokumen Anda memuat klausul yang bertentangan dengan perizinan ruangan yang dipilih.' +
+                '</div>';
+        }
+    }
+
+    var html = '<div class="fw-bold ' + badgeClass + ' mb-2">' + icon + ' ' + (isGatekeeperRejected ? 'Penolakan Otomatis (AI Gatekeeper)' : 'Hasil Audit AI') + '</div>' +
         '<div class="mb-2 small"><strong>Kesimpulan:</strong> ' + summaryText + '</div>';
 
     // --- Format baru: violations[] dari Decisions API ---
     if (data.violations && Array.isArray(data.violations) && data.violations.length > 0) {
-        html += '<div class="mb-1 small fw-semibold text-danger">Poin yang perlu diperbaiki:</div>';
+        html += '<div class="mb-1 small fw-semibold text-danger">Poin yang melanggar:</div>';
         html += '<ul class="ps-3 mb-2 small" style="font-size: 0.8rem;">';
         for (var v = 0; v < data.violations.length; v++) {
             var violation = data.violations[v];
@@ -2102,7 +2137,17 @@ function displayGeminiAudit(data) {
             '</div>';
     }
 
-    if (!isValid) {
+    if (isGatekeeperRejected) {
+        html += '<div class="mt-3 p-2 bg-danger bg-opacity-10 border border-danger rounded small" style="font-size: 0.75rem;">' +
+            '💡 <strong>Solusi:</strong> Anda tidak perlu mengetik ulang seluruh formulir. ' +
+            'Klik tombol di bawah ini untuk memperbaiki pilihan ruangan atau mengganti berkas surat Anda.' +
+            '</div>' +
+            '<div class="mt-3 text-center">' +
+            '<button type="button" class="btn btn-warning btn-sm w-100 fw-bold shadow-sm" id="btn-fix-submission">' +
+            '✏️ Perbaiki Permohonan (Ganti Berkas / Ruangan)' +
+            '</button>' +
+            '</div>';
+    } else if (!isValid) {
         html += '<div class="mt-2 p-2 bg-warning bg-opacity-10 border border-warning rounded small" style="font-size: 0.75rem;">' +
             '💡 <strong>Saran:</strong> Jika ada kesalahan input atau dokumen, segera hubungi admin via ' +
             '<a href="https://wa.me/08174114800" target="_blank" rel="noopener">WhatsApp</a> untuk perbaikan.' +
@@ -2110,6 +2155,26 @@ function displayGeminiAudit(data) {
     }
 
     geminiResult.innerHTML = html;
+
+    // Pasang handler tombol perbaiki permohonan
+    if (isGatekeeperRejected && modalEl) {
+        setTimeout(function () {
+            var fixBtn = document.getElementById('btn-fix-submission');
+            if (fixBtn) {
+                fixBtn.onclick = function () {
+                    var modalInstance = bootstrap.Modal.getInstance(modalEl);
+                    if (modalInstance) modalInstance.hide();
+                    restoreLastSubmittedForm();
+                    var targetSec = document.getElementById('computer_room_preference') ||
+                                    document.getElementById('lampiran-surat-section') ||
+                                    document.getElementById('form');
+                    if (targetSec) {
+                        targetSec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                };
+            }
+        }, 150);
+    }
 }
 
 function displayGeminiTimeout() {
@@ -2136,6 +2201,28 @@ function displayGeminiError(message) {
         '<div class="p-2 bg-danger bg-opacity-10 border border-danger rounded small" style="font-size: 0.75rem;">' +
         '⚠️ ' + errorMsg + ' Admin akan melakukan pengecekan manual.' +
         '</div>';
+}
+
+/**
+ * Pulihkan isian form terakhir jika permohonan ditolak Gatekeeper
+ * agar user tidak perlu mengisi ulang dari nol
+ */
+function restoreLastSubmittedForm() {
+    if (!window._lastSubmittedFormData) return;
+    var d = window._lastSubmittedFormData;
+    for (var key in d) {
+        if (Object.prototype.hasOwnProperty.call(d, key)) {
+            var el = document.getElementById(key);
+            // Jangan pulihkan lampiran file atau link surat agar user memilih file/link baru
+            if (el && key !== 'lampiran' && key !== 'linkSurat' && key !== 'fileData') {
+                el.value = d[key];
+            }
+        }
+    }
+    // Sesuaikan tanggal atau validasi lainnya jika ada
+    if (typeof validateAndAdjustDates === 'function') {
+        validateAndAdjustDates();
+    }
 }
 
 // ===== LOADING OVERLAY =====
