@@ -2015,6 +2015,14 @@ function pollGeminiAudit(requestId) {
             .then(function (response) {
                 if (response && response.success && response.processed) {
                     displayGeminiAudit(response.data);
+                } else if (!response || !response.success) {
+                    // Error dari API (bukan sekadar belum selesai) — tampilkan pesan khusus
+                    console.error('Audit API returned error:', response);
+                    if (attempt < maxAttempts) {
+                        setTimeout(doPoll, interval);
+                    } else {
+                        displayGeminiError('Layanan verifikasi tidak merespons. Pastikan koneksi internet Anda stabil.');
+                    }
                 } else if (attempt < maxAttempts) {
                     setTimeout(doPoll, interval);
                 } else {
@@ -2023,8 +2031,18 @@ function pollGeminiAudit(requestId) {
             })
             .catch(function (error) {
                 console.error('Audit Polling Error:', error);
-                if (attempt < maxAttempts) setTimeout(doPoll, interval);
-                else displayGeminiTimeout();
+                var isNetworkError = error && (
+                    error.message.indexOf('Timeout') !== -1 ||
+                    error.message.indexOf('fetch') !== -1 ||
+                    error.message.indexOf('network') !== -1
+                );
+                if (attempt < maxAttempts) {
+                    setTimeout(doPoll, interval);
+                } else if (isNetworkError) {
+                    displayGeminiError('Koneksi ke server terputus saat proses verifikasi. Admin akan memeriksa dokumen Anda secara manual.');
+                } else {
+                    displayGeminiTimeout();
+                }
             });
     };
 
@@ -2045,32 +2063,49 @@ function displayGeminiAudit(data) {
         return;
     }
 
-    var icon = data.is_valid ? '✅' : '⚠️';
-    var badgeClass = data.is_valid ? 'text-success' : 'text-danger';
-    var summaryText = data.summary || (data.is_valid ? "Dokumen sesuai kriteria." : "Terdapat ketidaksesuaian pada dokumen.");
+    var isValid = !!data.is_valid;
+    var icon = isValid ? '✅' : '⚠️';
+    var badgeClass = isValid ? 'text-success' : 'text-danger';
+    var summaryText = data.summary || (isValid ? 'Dokumen sesuai kriteria.' : 'Terdapat ketidaksesuaian pada dokumen.');
 
-    var html = '<div class="fw-bold ' + badgeClass + ' mb-2">' + icon + ' Hasil Audit AI (Beta Version)</div>' +
+    var html = '<div class="fw-bold ' + badgeClass + ' mb-2">' + icon + ' Hasil Audit AI</div>' +
         '<div class="mb-2 small"><strong>Kesimpulan:</strong> ' + summaryText + '</div>';
 
-    if (data.details) {
-        html += '<ul class="ps-3 mb-2 small text-muted" style="font-size: 0.75rem;">';
-        if (data.details.title_match) html += '<li>' + data.details.title_match + '</li>';
-        if (data.details.expiry_check) html += '<li>' + data.details.expiry_check + '</li>';
-        if (data.details.remote_access_check) html += '<li>' + data.details.remote_access_check + '</li>';
+    // --- Format baru: violations[] dari Decisions API ---
+    if (data.violations && Array.isArray(data.violations) && data.violations.length > 0) {
+        html += '<div class="mb-1 small fw-semibold text-danger">Poin yang perlu diperbaiki:</div>';
+        html += '<ul class="ps-3 mb-2 small" style="font-size: 0.8rem;">';
+        for (var v = 0; v < data.violations.length; v++) {
+            var violation = data.violations[v];
+            var msg = violation.message || violation.errorCode || 'Terdapat ketidaksesuaian.';
+            html += '<li class="mb-1 text-danger-emphasis">' + msg + '</li>';
+        }
         html += '</ul>';
     }
 
-    // Add Timing Information
+    // --- Format lama: details{} — backward-compatible untuk data historis di Sheet ---
+    if (!data.violations && data.details) {
+        html += '<ul class="ps-3 mb-2 small text-muted" style="font-size: 0.75rem;">';
+        if (data.details.title_match)        html += '<li>' + data.details.title_match        + '</li>';
+        if (data.details.expiry_check)       html += '<li>' + data.details.expiry_check       + '</li>';
+        if (data.details.remote_access_check) html += '<li>' + data.details.remote_access_check + '</li>';
+        if (data.details.tte_check)          html += '<li>' + data.details.tte_check          + '</li>';
+        if (data.details.fraud_detection)    html += '<li>' + data.details.fraud_detection    + '</li>';
+        html += '</ul>';
+    }
+
+    // --- Timing info ---
     if (data.audit_start && data.audit_finished) {
         var durationText = data.duration ? ' (' + data.duration + ')' : '';
         html += '<div class="text-end border-top pt-1 mt-2" style="font-size: 0.65rem; color: #adb5bd;">' +
-            '<i class="bi bi-clock me-1"></i> Diproses: ' + data.audit_start + ' - ' + data.audit_finished + durationText +
+            '<i class="bi bi-clock me-1"></i> Diproses: ' + data.audit_start + ' — ' + data.audit_finished + durationText +
             '</div>';
     }
 
-    if (!data.is_valid) {
+    if (!isValid) {
         html += '<div class="mt-2 p-2 bg-warning bg-opacity-10 border border-warning rounded small" style="font-size: 0.75rem;">' +
-            '💡 <strong>Saran:</strong> Jika ada kesalahan input, Anda dapat segera menghubungi admin via <a href="https://wa.me/08174114800">WhatsApp</a> untuk perbaikan.' +
+            '💡 <strong>Saran:</strong> Jika ada kesalahan input atau dokumen, segera hubungi admin via ' +
+            '<a href="https://wa.me/08174114800" target="_blank" rel="noopener">WhatsApp</a> untuk perbaikan.' +
             '</div>';
     }
 
@@ -2086,6 +2121,20 @@ function displayGeminiTimeout() {
     geminiResult.classList.remove('d-none');
     geminiResult.innerHTML = '<div class="text-muted" style="font-size: 0.75rem;">' +
         '🔎 Verifikasi AI memerlukan waktu lebih lama. Admin akan melakukan pengecekan dokumen Anda secara manual. Anda dapat menutup jendela ini.' +
+        '</div>';
+}
+
+function displayGeminiError(message) {
+    var geminiLoading = document.getElementById('gemini-loading');
+    var geminiResult = document.getElementById('gemini-result');
+    if (!geminiResult) return;
+
+    if (geminiLoading) geminiLoading.classList.add('d-none');
+    geminiResult.classList.remove('d-none');
+    var errorMsg = message || 'Terjadi kesalahan saat proses verifikasi dokumen.';
+    geminiResult.innerHTML =
+        '<div class="p-2 bg-danger bg-opacity-10 border border-danger rounded small" style="font-size: 0.75rem;">' +
+        '⚠️ ' + errorMsg + ' Admin akan melakukan pengecekan manual.' +
         '</div>';
 }
 
